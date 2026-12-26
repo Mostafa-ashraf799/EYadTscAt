@@ -1,0 +1,11 @@
+[package]
+name = "eyadtscat"
+version = "0.10.0"
+edition = "2021"
+
+[dependencies]
+# No third-party crates on purpose.
+
+[[bin]]
+name = "eyad"
+path = "src/main.rs"

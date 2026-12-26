@@ -200,3 +200,9 @@
 ---
 
 **EYadTscAt — Global Decentralized Computing Network**
+
+---
+
+## الكود
+
+نموذج أولي تجريبي موجود في هذا المستودع. طريقة التشغيل في [DEVELOPMENT_AR.md](DEVELOPMENT_AR.md)، وما تم تجربته وما لم يُجرَّب في [docs/STATUS_AR.md](docs/STATUS_AR.md).
