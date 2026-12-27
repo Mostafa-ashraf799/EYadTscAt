@@ -29,7 +29,7 @@ for n in 1 2; do
   done
   IDS+=("$("$N" id --key w$n.key)")
   "$N" worker --key w$n.key --connect "127.0.0.1:$PORT" --bridge "$BRIDGE" --coordinator "$CO" \
-    --engine 127.0.0.1:$((PORT + n)) >w$n.log 2>&1 </dev/null &
+    --engine 127.0.0.1:$((PORT + n)) --allow image >w$n.log 2>&1 </dev/null &
 done
 printf 'a red fox in the snow\nقطة على سطح البيت\n' >prompts.txt
 "$N" image prompts.txt out --key co.key --connect "127.0.0.1:$PORT" --bridge "$BRIDGE" \

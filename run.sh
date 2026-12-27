@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # One entry point for the whole project.
+#   ./run.sh rent                 renting devices for test credit
 #   ./run.sh reconnect            check workers come back after a lost link
 #   ./run.sh ai MODEL.gguf        a real AI job with Sakmt, on this machine
 #   ./run.sh test                 build and run a job on this machine
@@ -16,7 +17,8 @@ command -v cargo >/dev/null || { echo "install Rust first: https://rustup.rs"; e
 case "${1:-}" in
   test) exec bash scripts/local-test.sh ;;
   ai) shift; exec bash scripts/ai-test.sh "$@" ;;
+  rent) exec bash scripts/rent-test.sh ;;
   reconnect) exec bash scripts/reconnect-test.sh ;;
   host|join|run) exec bash scripts/two-devices.sh "$@" ;;
-  *) sed -n '2,8p' "../run.sh"; exit 2 ;;
+  *) sed -n '2,9p' "../run.sh"; exit 2 ;;
 esac

@@ -1,7 +1,7 @@
 //! EYadTscAt over EYabT: every message is end-to-end encrypted, and both sides
 //! know exactly which node they are talking to.
 use eyabt_sdk::{load_or_create, parse_node_id_hex, Event, Eyabt, NodeClient, NodeId, STATUS_DENIED, STATUS_FAILED};
-use eyadtscat::{engine::Engine, journal::Journal, ledger, limits::Limits, sched::Sched, task, task::Task};
+use eyadtscat::{engine::Engine, journal::Journal, ledger, limits::Limits, market, market::Offer, market::Wallet, sched::Sched, task, task::Task};
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::path::PathBuf;
@@ -15,6 +15,7 @@ mod tunnel;
 const SERVICE: &str = "eyad.work";
 const TICK: Duration = Duration::from_millis(5);
 const STALL: Duration = Duration::from_secs(180);
+const OFFER_WAIT: Duration = Duration::from_secs(20);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Longest wait between a worker's attempts to get back to the bridge.
 const MAX_BACKOFF: Duration = Duration::from_secs(15);
@@ -31,9 +32,14 @@ const USAGE: &str = "usage:
   eyad-net id     --key FILE
   eyad-net worker --key FILE --connect ADDR --bridge ID --coordinator ID [--engine 127.0.0.1:8080]
                  [--threads n] [--cpu percent] [--max-temp celsius]
+                 [--rent PRICE] [--allow primes,render,ai,image] [--for-hours n]
                  while running, type: pause | resume | quit
   eyad-net primes <limit>    NET --worker ID --worker ID [--replicas n] [--journal FILE] [--ledger FILE]
   eyad-net report <ledger.csv>
+  eyad-net market     NET --worker ID [--worker ID ...]     show what devices offer
+  eyad-net wallet     <wallet.csv> [--add TER]              test credit and spending
+  renting (any job): --wallet FILE [--budget TER] [--max-price TER]
+  PRICE is TER per work unit, for example 0.002
   eyad-net tunnel-serve --key FILE --listen ADDR --peer ID --to 127.0.0.1:PORT
   eyad-net tunnel-open  --key FILE --connect ADDR --peer ID --listen 127.0.0.1:PORT
   eyad-net render <file.bmp> NET --worker ID --worker ID [--replicas n]
@@ -90,6 +96,26 @@ fn worker(a: &Args) -> Result<(), String> {
         ..Limits::default()
     });
     limits.check()?;
+    // What the owner rents out. Images need a different engine, so ask for them by name.
+    let allowed = match a.opt("--allow") {
+        Some(list) => market::parse_kinds(list).ok_or("--allow takes: primes,render,ai,image")?,
+        None if engine.is_some() => market::PRIMES | market::RENDER | market::AI,
+        None => market::PRIMES | market::RENDER,
+    };
+    let price = a
+        .opt("--rent")
+        .map_or(Some(0), market::parse_ter)
+        .filter(|p| *p <= market::MAX_PRICE)
+        .ok_or("--rent: a price in TER per work unit, up to 1000")?;
+    let kinds = if engine.is_some() { allowed } else { allowed & (market::PRIMES | market::RENDER) };
+    let offer = Offer { kinds, threads: limits.threads as u16, cpu_percent: limits.cpu_percent as u8, price };
+    let until = match a.opt("--for-hours") {
+        Some(h) => {
+            let hours: u64 = h.parse().ok().filter(|h| (1..=8760).contains(h)).ok_or("--for-hours: 1 to 8760")?;
+            Some(Instant::now() + Duration::from_secs(hours * 3600))
+        }
+        None => None,
+    };
     // Bad arguments or a bad key stop here; only the network is retried.
     a.need("--connect")?.parse::<SocketAddr>().map_err(|_| "--connect must be ip:port")?;
     a.node("--bridge")?;
@@ -126,6 +152,7 @@ fn worker(a: &Args) -> Result<(), String> {
     };
     let mut app = online()?;
     println!("worker ready: {}", app.id());
+    println!("offering: {} at {} TER per unit", market::kind_names(offer.kinds), market::show(offer.price));
     let (tx, rx) = mpsc::channel();
     // The last task and, once finished, its result, kept so it can be asked for again.
     let mut job: Option<(Vec<u8>, Option<Result<Vec<u8>, String>>)> = None;
@@ -150,6 +177,15 @@ fn worker(a: &Args) -> Result<(), String> {
                 let _ = app.respond(from, id, STATUS_DENIED, b"refused");
                 continue;
             }
+            // The rental period is over: no new work, no offer.
+            let over = until.is_some_and(|t| Instant::now() >= t);
+            if body == market::ASK_OFFER {
+                let _ = match over {
+                    true => app.respond(from, id, STATUS_DENIED, b"closed"),
+                    false => app.respond(from, id, 0, &offer.encode()),
+                };
+                continue;
+            }
             let same = job.as_ref().is_some_and(|j| j.0 == body);
             if !same {
                 let computing = job.as_ref().is_some_and(|j| j.1.is_none());
@@ -157,7 +193,7 @@ fn worker(a: &Args) -> Result<(), String> {
                     let _ = app.respond(from, id, STATUS_BUSY, b"busy");
                     continue;
                 }
-                let Some(task) = Task::decode(&body) else {
+                let Some(task) = Task::decode(&body).filter(|t| !over && offer.kinds & market::kind(t) != 0) else {
                     let _ = app.respond(from, id, STATUS_DENIED, b"refused");
                     continue;
                 };
@@ -212,6 +248,33 @@ struct Peer {
     since: Instant,
 }
 
+/// Asks every device for its offer. Silence or refusal is `None`.
+fn ask_offers(app: &mut Eyabt, ids: &[NodeId]) -> Result<Vec<Option<Offer>>, String> {
+    let mut offers: Vec<Option<Offer>> = vec![None; ids.len()];
+    let mut open = Vec::new();
+    for (n, &id) in ids.iter().enumerate() {
+        match app.request(id, SERVICE, market::ASK_OFFER) {
+            Ok(request) => open.push((n, request)),
+            Err(e) => eprintln!("cannot ask worker {n}: {e}"),
+        }
+    }
+    let asked = Instant::now();
+    while !open.is_empty() && asked.elapsed() < OFFER_WAIT {
+        for event in app.poll().map_err(|e| e.to_string())? {
+            let (request, reply) = match event {
+                Event::Response { id, status, body, .. } => (id, (status == 0).then(|| Offer::decode(&body)).flatten()),
+                Event::RequestFailed { id, .. } => (id, None),
+                _ => continue,
+            };
+            if let Some(at) = open.iter().position(|o| o.1 == request) {
+                offers[open.swap_remove(at).0] = reply;
+            }
+        }
+        sleep(TICK);
+    }
+    Ok(offers)
+}
+
 fn run_job(a: &Args, tasks: Vec<Task>) -> Result<Vec<Vec<u8>>, String> {
     let mut peers = Vec::new();
     for hex in a.all("--worker") {
@@ -228,6 +291,13 @@ fn run_job(a: &Args, tasks: Vec<Task>) -> Result<Vec<Vec<u8>>, String> {
     if tasks.is_empty() || tasks.iter().any(|t| !t.valid()) {
         return Err("invalid or empty job".into());
     }
+    let wallet = a.opt("--wallet").map(PathBuf::from);
+    if wallet.is_none() && (a.opt("--budget").is_some() || a.opt("--max-price").is_some()) {
+        return Err("--budget and --max-price need --wallet".into());
+    }
+    let ter = |flag: &str, or: u64| a.opt(flag).map_or(Ok(or), |v| market::parse_ter(v).ok_or(format!("{flag}: an amount in TER")));
+    // What each device is paid per unit, fixed before any work starts.
+    let mut prices = vec![0; peers.len()];
     let (mut journal, saved) = match a.opt("--journal") {
         Some(path) => {
             let (j, saved) = Journal::open(path.as_ref(), &tasks, replicas).map_err(|e| format!("{path}: {e}"))?;
@@ -247,6 +317,22 @@ fn run_job(a: &Args, tasks: Vec<Task>) -> Result<Vec<Vec<u8>>, String> {
         return sched.take_results();
     }
     let mut app = connect(a)?;
+    if let Some(path) = &wallet {
+        let have = Wallet::read(path).map_err(|e| format!("{}: {e}", path.display()))?.balance();
+        let budget = ter("--budget", have)?.min(have);
+        let ids: Vec<NodeId> = peers.iter().map(|p| p.id).collect();
+        let offers = ask_offers(&mut app, &ids)?;
+        // Chunks already verified were paid for in the earlier run.
+        let left: Vec<Task> = (0..all).filter(|&i| sched.accepted(i).is_none()).map(|i| sched.task(i).clone()).collect();
+        let chosen = market::choose(&left, &offers, replicas, ter("--max-price", market::MAX_PRICE)?, budget)?;
+        let dearest: Vec<u64> = chosen.iter().filter_map(|&n| offers[n].map(|o| o.price)).collect();
+        eprintln!("renting {} devices; this job costs at most {} TER", chosen.len(), market::show(market::most(&left, &dearest, replicas)));
+        peers = chosen
+            .iter()
+            .map(|&n| Peer { id: peers[n].id, doing: None, wait_until: Instant::now(), gone: false, banned: false, since: Instant::now() })
+            .collect();
+        prices = dearest;
+    }
     let mut progress = Instant::now();
     while !sched.over() {
         for (n, peer) in peers.iter_mut().enumerate() {
@@ -316,6 +402,16 @@ fn run_job(a: &Args, tasks: Vec<Task>) -> Result<Vec<Vec<u8>>, String> {
                     if let (true, Some(journal), Some(result)) = (was_open, journal.as_mut(), sched.accepted(chunk)) {
                         journal.save(chunk, result).map_err(|e| format!("cannot save progress: {e}"))?;
                     }
+                    // Only results that matched the accepted one are paid.
+                    if let Some(path) = &wallet {
+                        let units = market::units(sched.task(chunk));
+                        for &(voter, matched) in &verdict {
+                            if matched && prices[voter as usize] > 0 {
+                                let id = peers[voter as usize].id.to_string();
+                                Wallet::pay(path, &id, units, prices[voter as usize]).map_err(|e| format!("cannot record payment: {e}"))?;
+                            }
+                        }
+                    }
                     for (voter, matched) in &verdict {
                         if !matched && sched.banned(*voter) && !peers[*voter as usize].banned {
                             peers[*voter as usize].banned = true;
@@ -374,7 +470,7 @@ fn main_inner() -> Result<(), String> {
         return Err(USAGE.into());
     }
     let cmd = args.remove(0);
-    let target = if matches!(cmd.as_str(), "primes" | "render" | "ai" | "image" | "report") && !args.is_empty() { args.remove(0) } else { String::new() };
+    let target = if matches!(cmd.as_str(), "primes" | "render" | "ai" | "image" | "report" | "wallet") && !args.is_empty() { args.remove(0) } else { String::new() };
     let a = Args(args);
     match cmd.as_str() {
         "id" => {
@@ -395,6 +491,34 @@ fn main_inner() -> Result<(), String> {
             println!("{:<64}  matched  mismatched", "worker");
             for (id, t) in ledger::totals(target.as_ref()).map_err(|e| format!("{target}: {e}"))? {
                 println!("{id:<64}  {:>7}  {:>10}", t.matched, t.mismatched);
+            }
+        }
+        "market" => {
+            let ids: Vec<NodeId> = a.all("--worker").iter().map(|h| parse_node_id_hex(h)).collect::<Result<_, _>>()?;
+            let offers = ask_offers(&mut connect(&a)?, &ids)?;
+            for (id, offer) in ids.iter().zip(offers) {
+                match offer {
+                    Some(o) => println!(
+                        "{id}  {} TER/unit  {} threads at {}%  {}",
+                        market::show(o.price),
+                        o.threads,
+                        o.cpu_percent,
+                        market::kind_names(o.kinds)
+                    ),
+                    None => println!("{id}  no offer (offline or closed)"),
+                }
+            }
+        }
+        "wallet" => {
+            let path = PathBuf::from(&target);
+            if let Some(amount) = a.opt("--add") {
+                let amount = market::parse_ter(amount).ok_or("--add: an amount in TER")?;
+                Wallet::add(&path, amount).map_err(|e| format!("{target}: {e}"))?;
+            }
+            let w = Wallet::read(&path).map_err(|e| format!("{target}: {e}"))?;
+            println!("balance {} TER (added {}, spent {})", market::show(w.balance()), market::show(w.added), market::show(w.spent));
+            for (device, (tasks, amount)) in &w.owed {
+                println!("owed to {device}: {} TER for {tasks} verified tasks", market::show(*amount));
             }
         }
         "primes" => {

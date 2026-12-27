@@ -5,6 +5,7 @@ pub mod engine;
 pub mod journal;
 pub mod ledger;
 pub mod limits;
+pub mod market;
 pub mod proto;
 pub mod sched;
 pub mod task;

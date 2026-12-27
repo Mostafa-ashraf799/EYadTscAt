@@ -1,4 +1,4 @@
-# EYadTscAt v0.12
+# EYadTscAt v0.13
 
 A coordinator splits a job, workers compute the chunks, and a chunk is accepted
 only when `--replicas` (default 2) different workers return the same bytes.
@@ -37,7 +37,7 @@ coordinator keeps waiting, for up to 25 minutes per prompt (20 per engine call).
 For real pictures, build colibri's image engine on each worker
 (`make qwenimage` in `sakmt/engines/colibri/c`), run
 `coli serve --model DIR --port 8000` with a text-to-image model directory, and
-start the worker with `--engine 127.0.0.1:8000`. Then:
+start the worker with `--engine 127.0.0.1:8000 --allow image`. Then:
 
     $N image prompts.txt pictures NET --worker W1_ID --worker W2_ID --size 512x512
 
@@ -54,6 +54,38 @@ it inside an EYabT tunnel (`eyad-net tunnel-serve` / `tunnel-open`): each side
 accepts only the other's node ID, and the raw worker listens on 127.0.0.1 only
 (`patches/colibri-cluster-bind.patch`). Run the script with no arguments for the
 steps. Helpers still see parts of the computation, so use only devices you trust.
+
+## Renting device resources
+
+    ./scripts/rent-test.sh         # three owners, one renter, all here
+
+Owner: add to the worker command
+
+    --rent 0.002                   # TER per work unit (default 0, free)
+    --allow primes,render          # which work you accept
+    --for-hours 8                  # stop renting after this long
+    --threads 4 --cpu 50 --max-temp 80
+
+Renter:
+
+    $N wallet wallet.csv --add 100                        # test credit
+    $N market NET --worker W1_ID --worker W2_ID           # who offers what
+    $N primes 5000000 NET --worker W1_ID --worker W2_ID \
+       --wallet wallet.csv --budget 5 --max-price 0.01
+    $N wallet wallet.csv                                  # balance, owed per device
+
+One unit is: 10,000 numbers (primes), 1,000 pixels (render), one allowed token
+(AI), or 10,000 pixel-steps (images). The size comes from the task, not from
+the device's clock. Each verified task is paid to each device that returned the
+accepted result, at the price offered before the job started. The job is refused
+if its worst case is over the budget; the dearest devices are dropped first.
+
+Limits of this version: TER is test credit with no cash-out and no transfer.
+The wallet is a file on the renter's machine, so an owner has to trust the
+renter. A public market needs a trusted operator that holds the accounts. With
+`--replicas 1` you pay for results nobody checked. The renter still needs each
+owner's node ID, and owners accept one renter (`--coordinator`) at a time.
+Renters can only run the built-in task types, never their own programs.
 
 ## Layout
 
