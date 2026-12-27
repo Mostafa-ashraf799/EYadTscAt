@@ -1,0 +1,31 @@
+--- a/colibri.c	2026-12-27 10:14:23.463429507 +0200
++++ b/colibri.c	2026-12-27 10:14:35.979659432 +0200
+@@ -4232,8 +4232,11 @@
+     int fd=socket(AF_INET,SOCK_STREAM,0); if(fd<0){perror("cluster worker socket");return 1;}
+     int yes=1; setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
+     struct sockaddr_in addr={0}; addr.sin_family=AF_INET; addr.sin_addr.s_addr=htonl(INADDR_ANY); addr.sin_port=htons((uint16_t)port);
++    /* EYadTscAt: CLUSTER_WORKER_BIND limits the listening address (IPv4). */
++    { const char *bh=getenv("CLUSTER_WORKER_BIND");
++      if(bh&&*bh&&inet_pton(AF_INET,bh,&addr.sin_addr)!=1){fprintf(stderr,"[CLUSTER] bad bind address %s\n",bh);return 1;} }
+     if(bind(fd,(struct sockaddr*)&addr,sizeof(addr))||listen(fd,4)){perror("cluster worker bind/listen");return 1;}
+-    fprintf(stderr,"[CLUSTER] expert worker listening on 0.0.0.0:%d (disk-backed, cache=%d/layer, protocol v%u/v%u)\n",
++    fprintf(stderr,"[CLUSTER] expert worker listening on port %d (disk-backed, cache=%d/layer, protocol v%u/v%u)\n",
+             port,nr_layers,COLI_CLUSTER_VERSION,COLI_CLUSTER_VERSION_ACT);
+     for(;;){
+         int cfd=accept(fd,NULL,NULL); if(cfd<0){if(errno==EINTR)continue;break;}
+--- a/deepseek_v41.c	2026-12-27 10:14:23.575429514 +0200
++++ b/deepseek_v41.c	2026-12-27 10:14:35.981760074 +0200
+@@ -3644,9 +3644,12 @@
+     int yes = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+     struct sockaddr_in addr; memset(&addr, 0, sizeof(addr));
+     addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_ANY); addr.sin_port = htons((uint16_t)port);
++    /* EYadTscAt: CLUSTER_WORKER_BIND limits the listening address (IPv4). */
++    { const char *bh=getenv("CLUSTER_WORKER_BIND");
++      if(bh&&*bh&&inet_pton(AF_INET,bh,&addr.sin_addr)!=1){fprintf(stderr,"[CLUSTER] bad bind address %s\n",bh);return 1;} }
+     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) || listen(fd, 4)) {
+         perror("cluster worker bind/listen"); return 1; }
+-    fprintf(stderr, "[CLUSTER] expert worker listening on 0.0.0.0:%d (disk-backed, cache=%d/layer, "
++    fprintf(stderr, "[CLUSTER] expert worker listening on port %d (disk-backed, cache=%d/layer, "
+                     "%d layers x %d experts)\n", port, ecap, nr_layers, m.c.n_routed);
+     for (;;) {
+         int cfd = accept(fd, NULL, NULL);

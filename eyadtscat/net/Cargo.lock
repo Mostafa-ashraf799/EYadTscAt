@@ -393,15 +393,20 @@ dependencies = [
 
 [[package]]
 name = "eyad-net"
-version = "0.9.0"
+version = "0.12.0"
 dependencies = [
+ "bytes",
+ "eyabt-core",
  "eyabt-sdk",
+ "eyabt-secure",
+ "eyabt-transport",
+ "eyabt-transport-tcp",
  "eyadtscat",
 ]
 
 [[package]]
 name = "eyadtscat"
-version = "0.9.0"
+version = "0.12.0"
 
 [[package]]
 name = "fiat-crypto"

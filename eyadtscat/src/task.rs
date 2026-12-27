@@ -12,6 +12,13 @@ pub const MAX_ITER: u32 = 2000;
 pub const MAX_PROMPT: usize = 8 * 1024;
 pub const MAX_TOKENS: u32 = 1024;
 const MAX_ANSWER: usize = 64 * 1024;
+/// Image limits keep the PNG well under the network's reply size.
+pub const MIN_IMAGE_SIDE: u32 = 256;
+pub const MAX_IMAGE_SIDE: u32 = 768;
+pub const IMAGE_SIDE_MULTIPLE: u32 = 32;
+pub const MAX_STEPS: u32 = 50;
+const MAX_PNG: usize = 3 * 1024 * 1024;
+const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Task {
@@ -21,6 +28,8 @@ pub enum Task {
     Render { width: u32, height: u32, y0: u32, y1: u32 },
     /// Text generation on the worker's own local AI engine (Sakmt).
     Generate { prompt: String, max_tokens: u32 },
+    /// One PNG drawn by the worker's own local image model (colibri).
+    Image { prompt: String, width: u32, height: u32, steps: u32, seed: u32 },
 }
 
 impl Task {
@@ -34,6 +43,14 @@ impl Task {
             }
             Task::Generate { ref prompt, max_tokens } => {
                 !prompt.is_empty() && prompt.len() <= MAX_PROMPT && (1..=MAX_TOKENS).contains(&max_tokens)
+            }
+            Task::Image { ref prompt, width, height, steps, .. } => {
+                let side = |v: u32| (MIN_IMAGE_SIDE..=MAX_IMAGE_SIDE).contains(&v) && v % IMAGE_SIDE_MULTIPLE == 0;
+                !prompt.trim().is_empty()
+                    && prompt.len() <= MAX_PROMPT
+                    && side(width)
+                    && side(height)
+                    && (2..=MAX_STEPS).contains(&steps)
             }
         }
     }
@@ -50,6 +67,11 @@ impl Task {
                     text.pop();
                 }
                 text.into_bytes()
+            }
+            Task::Image { ref prompt, width, height, steps, seed } => {
+                let engine = engine.ok_or("this device has no AI engine")?;
+                limits.wait();
+                engine.image(prompt, width, height, steps, seed)?
             }
             Task::Primes { from, to } => {
                 const BLOCK: u64 = 2_000;
@@ -71,6 +93,7 @@ impl Task {
             Task::Primes { .. } => data.len() == 8,
             Task::Render { width, y0, y1, .. } => data.len() == (width * (y1 - y0)) as usize,
             Task::Generate { .. } => data.len() <= MAX_ANSWER && std::str::from_utf8(data).is_ok(),
+            Task::Image { width, height, .. } => data.len() <= MAX_PNG && png_size(data) == Some((width, height)),
         }
     }
 
@@ -91,6 +114,13 @@ impl Task {
             Task::Generate { ref prompt, max_tokens } => {
                 b.push(2);
                 b.extend_from_slice(&max_tokens.to_le_bytes());
+                b.extend_from_slice(prompt.as_bytes());
+            }
+            Task::Image { ref prompt, width, height, steps, seed } => {
+                b.push(3);
+                for v in [width, height, steps, seed] {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
                 b.extend_from_slice(prompt.as_bytes());
             }
         }
@@ -114,10 +144,26 @@ impl Task {
                 b = &[];
                 Task::Generate { prompt, max_tokens }
             }
+            3 => {
+                let width = u32::from_le_bytes(take(&mut b)?);
+                let height = u32::from_le_bytes(take(&mut b)?);
+                let steps = u32::from_le_bytes(take(&mut b)?);
+                let seed = u32::from_le_bytes(take(&mut b)?);
+                let prompt = std::str::from_utf8(b).ok()?.to_string();
+                b = &[];
+                Task::Image { prompt, width, height, steps, seed }
+            }
             _ => return None,
         };
         (b.is_empty() && task.valid()).then_some(task)
     }
+}
+
+/// Width and height from a PNG's header.
+fn png_size(data: &[u8]) -> Option<(u32, u32)> {
+    let head = data.strip_prefix(PNG_MAGIC)?.strip_prefix(b"\0\0\0\rIHDR")?;
+    let number = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    Some((number(0)?, number(4)?))
 }
 
 fn take<const N: usize>(b: &mut &[u8]) -> Option<[u8; N]> {

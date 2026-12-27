@@ -55,3 +55,19 @@ fn bad_limits_are_refused() {
     assert!(Limits { threads: 0, ..Limits::default() }.check().is_err());
     assert!(Limits { max_temp: Some(80), thermal_dir: "/nonexistent".into(), ..Limits::default() }.check().is_err());
 }
+
+#[test]
+fn image_task_round_trips_and_is_bounded() {
+    let task = |width, steps| Task::Image { prompt: "a fox".into(), width, height: 512, steps, seed: 7 };
+    assert_eq!(Task::decode(&task(512, 8).encode()), Some(task(512, 8)));
+    for bad in [task(128, 8), task(800, 8), task(500, 8), task(512, 1), task(512, 51)] {
+        assert_eq!(Task::decode(&bad.encode()), None);
+    }
+    // A result must be a PNG of the size that was asked for.
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&512u32.to_be_bytes());
+    png.extend_from_slice(&512u32.to_be_bytes());
+    assert!(task(512, 8).accepts(&png));
+    assert!(!task(480, 8).accepts(&png));
+    assert!(!task(512, 8).accepts(b"not a picture"));
+}

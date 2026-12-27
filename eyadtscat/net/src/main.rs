@@ -10,6 +10,8 @@ use std::sync::{mpsc, Arc};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
+mod tunnel;
+
 const SERVICE: &str = "eyad.work";
 const TICK: Duration = Duration::from_millis(5);
 const STALL: Duration = Duration::from_secs(180);
@@ -32,8 +34,11 @@ const USAGE: &str = "usage:
                  while running, type: pause | resume | quit
   eyad-net primes <limit>    NET --worker ID --worker ID [--replicas n] [--journal FILE] [--ledger FILE]
   eyad-net report <ledger.csv>
+  eyad-net tunnel-serve --key FILE --listen ADDR --peer ID --to 127.0.0.1:PORT
+  eyad-net tunnel-open  --key FILE --connect ADDR --peer ID --listen 127.0.0.1:PORT
   eyad-net render <file.bmp> NET --worker ID --worker ID [--replicas n]
   eyad-net ai <prompts.txt>  NET --worker ID --worker ID [--replicas n] [--max-tokens n]
+  eyad-net image <prompts.txt> <folder> NET --worker ID --worker ID [--replicas n] [--size 512x512] [--steps 8] [--seed 42]
   NET = --key FILE --connect ADDR --bridge ID
   --journal FILE saves progress; run the same command again to continue";
 
@@ -369,7 +374,7 @@ fn main_inner() -> Result<(), String> {
         return Err(USAGE.into());
     }
     let cmd = args.remove(0);
-    let target = if matches!(cmd.as_str(), "primes" | "render" | "ai" | "report") && !args.is_empty() { args.remove(0) } else { String::new() };
+    let target = if matches!(cmd.as_str(), "primes" | "render" | "ai" | "image" | "report") && !args.is_empty() { args.remove(0) } else { String::new() };
     let a = Args(args);
     match cmd.as_str() {
         "id" => {
@@ -377,6 +382,15 @@ fn main_inner() -> Result<(), String> {
             println!("{}", identity.node_id());
         }
         "worker" => worker(&a)?,
+        "tunnel-serve" | "tunnel-open" => {
+            let (identity, _) = load_or_create(&PathBuf::from(a.need("--key")?))?;
+            let addr = |flag: &str| -> Result<SocketAddr, String> { a.need(flag)?.parse().map_err(|_| format!("{flag} must be ip:port")) };
+            if cmd == "tunnel-serve" {
+                tunnel::serve(Arc::new(identity), a.node("--peer")?, addr("--listen")?, addr("--to")?)?;
+            } else {
+                tunnel::open(Arc::new(identity), a.node("--peer")?, addr("--connect")?, addr("--listen")?)?;
+            }
+        }
         "report" => {
             println!("{:<64}  matched  mismatched", "worker");
             for (id, t) in ledger::totals(target.as_ref()).map_err(|e| format!("{target}: {e}"))? {
@@ -409,6 +423,36 @@ fn main_inner() -> Result<(), String> {
                 // Another device wrote this: do not let it send terminal escape codes.
                 let clean: String = String::from_utf8_lossy(r).chars().filter(|c| !c.is_control() || *c == '\n').collect();
                 println!("--- {}\n{clean}", i + 1);
+            }
+        }
+        "image" => {
+            // One prompt per line, one picture each.
+            let folder = PathBuf::from(a.0.first().filter(|f| !f.starts_with("--")).ok_or(USAGE)?);
+            let text = std::fs::read_to_string(&target).map_err(|e| format!("{target}: {e}"))?;
+            let (width, height) = a
+                .opt("--size")
+                .unwrap_or("512x512")
+                .split_once('x')
+                .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                .ok_or("--size must look like 512x512")?;
+            let number = |flag: &str, default: &str| -> Result<u32, String> {
+                a.opt(flag).unwrap_or(default).parse().map_err(|_| format!("{flag} needs a number"))
+            };
+            let (steps, seed) = (number("--steps", "8")?, number("--seed", "42")?);
+            let tasks: Vec<Task> = text
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .zip(0u32..)
+                .map(|(l, i)| Task::Image { prompt: l.to_string(), width, height, steps, seed: seed.wrapping_add(i) })
+                .collect();
+            if tasks.is_empty() || !tasks.iter().all(Task::valid) {
+                return Err("nothing to draw, or size/steps out of range: sides 256..768 in steps of 32, steps 2..50".into());
+            }
+            std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+            for (i, png) in run_job(&a, tasks)?.iter().enumerate() {
+                let file = folder.join(format!("{}.png", i + 1));
+                std::fs::write(&file, png).map_err(|e| e.to_string())?;
+                println!("saved {}", file.display());
             }
         }
         _ => return Err(USAGE.into()),

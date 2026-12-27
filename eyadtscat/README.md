@@ -1,4 +1,4 @@
-# EYadTscAt v0.10
+# EYadTscAt v0.12
 
 A coordinator splits a job, workers compute the chunks, and a chunk is accepted
 only when `--replicas` (default 2) different workers return the same bytes.
@@ -30,12 +30,30 @@ same engine options, or their answers differ and nothing is accepted. Slow
 generations are fine: the worker answers "still working" every 30 seconds and the
 coordinator keeps waiting, for up to 25 minutes per prompt (20 per engine call).
 
+## Image jobs with colibri
+
+    ./scripts/image-test.sh        # network path only, stub engine, no model
+
+For real pictures, build colibri's image engine on each worker
+(`make qwenimage` in `sakmt/engines/colibri/c`), run
+`coli serve --model DIR --port 8000` with a text-to-image model directory, and
+start the worker with `--engine 127.0.0.1:8000`. Then:
+
+    $N image prompts.txt pictures NET --worker W1_ID --worker W2_ID --size 512x512
+
+One PNG per prompt line. Sides 256 to 768 in steps of 32, `--steps` 2 to 50.
+Replicas must return identical bytes, so use matching hardware and software, or
+`--replicas 1` for devices you trust. **Not tested with a real image model.**
+A worker serves one engine: do not mix text and image workers in one job.
+
 ## One model over several of your devices
 
 `scripts/split-model.sh` runs colibri's expert cluster (GLM, GLM-5.3, DeepSeek
-V4.1 only). The main device is then one ordinary EYadTscAt worker. That link has
-no encryption or password, so it is for your own private network only, never for
-strangers' devices on the EYadTscAt network.
+V4.1 only). colibri's own link has no encryption or password, so the script puts
+it inside an EYabT tunnel (`eyad-net tunnel-serve` / `tunnel-open`): each side
+accepts only the other's node ID, and the raw worker listens on 127.0.0.1 only
+(`patches/colibri-cluster-bind.patch`). Run the script with no arguments for the
+steps. Helpers still see parts of the computation, so use only devices you trust.
 
 ## Layout
 
@@ -104,14 +122,14 @@ Start `sk_serve` on the worker device, then add `--engine 127.0.0.1:PORT` to the
 worker (key from `SAKMT_API_KEY`). The worker calls
 `POST /v1/chat/completions` with temperature 0.
 
-- Tested against a fake engine only, not against Sakmt itself.
+- Tested with Sakmt itself using a tiny random-weight model, not a real one.
 - Two workers agree only if they run the same model and give identical text.
   Different hardware may differ slightly; `--replicas 1` skips the check.
 
 ## Limits
 
 - A worker trusts one coordinator ID and runs built-in tasks only.
-- One chunk must finish within about 50 to 60 seconds.
+- Long chunks are fine up to 25 minutes each.
 - No memory limit yet.
 - Two colluding workers can still agree on a wrong answer.
 - Tested as separate processes on one machine, not across real devices.

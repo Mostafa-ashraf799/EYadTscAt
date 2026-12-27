@@ -102,8 +102,8 @@ impl Sched {
             let verdict: Vec<(u32, bool)> = c.votes.iter().map(|(w, d)| (*w, *d == data)).collect();
             c.accepted = Some(data);
             self.left -= 1;
-            // AI text may honestly differ between machines, so it earns no strikes.
-            if !matches!(self.tasks[i], Task::Generate { .. }) {
+            // AI output may honestly differ between machines, so it earns no strikes.
+            if !matches!(self.tasks[i], Task::Generate { .. } | Task::Image { .. }) {
                 for &(w, _) in verdict.iter().filter(|v| !v.1) {
                     self.strike(w);
                 }
