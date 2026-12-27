@@ -1,4 +1,4 @@
-# EYadTscAt v0.13
+# EYadTscAt v0.14
 
 A coordinator splits a job, workers compute the chunks, and a chunk is accepted
 only when `--replicas` (default 2) different workers return the same bytes.
@@ -80,12 +80,38 @@ the device's clock. Each verified task is paid to each device that returned the
 accepted result, at the price offered before the job started. The job is refused
 if its worst case is over the budget; the dearest devices are dropped first.
 
-Limits of this version: TER is test credit with no cash-out and no transfer.
-The wallet is a file on the renter's machine, so an owner has to trust the
-renter. A public market needs a trusted operator that holds the accounts. With
-`--replicas 1` you pay for results nobody checked. The renter still needs each
-owner's node ID, and owners accept one renter (`--coordinator`) at a time.
-Renters can only run the built-in task types, never their own programs.
+That is renting without a hub: the renter keeps the wallet, so owners have to
+trust the renter.
+
+## The rental hub
+
+    ./scripts/hub-test.sh          # hub, three owners, a renter, all here
+
+One operator runs the hub. It keeps the accounts, runs every job and verifies
+it, so owners trust the hub and renters need no device IDs.
+
+    # operator
+    $N id --key hub.key                                    # HUB_ID
+    $N operator book.csv --approve DEVICE_ID               # who may earn
+    $N operator book.csv --credit RENTER_ID --amount 100   # test credit
+    $N hub --book book.csv NET_WITH_hub.key
+    # owner
+    $N worker NET --coordinator HUB_ID --announce --rent 0.002
+    # renter
+    $N balance NET --hub HUB_ID
+    $N primes 5000000 NET --hub HUB_ID --budget 5 --max-price 0.01
+
+`render`, `ai` and `image` take `--hub` the same way. Accounts are EYabT node
+IDs, so there are no passwords; keep each key file safe. Sending the same job
+again returns the stored results at no charge, until your next job or a hub
+restart.
+
+Limits: TER is test credit with no cash-out and no transfer. The hub runs one
+job at a time. If it restarts, the running job is lost and what was already
+paid for it stays paid. A job's description must fit in 32 KB. The operator
+must be trusted, and the account book is a plain file: back it up. Renters run
+only the built-in task types, never their own programs. With `--replicas 1` you
+pay for results nobody checked.
 
 ## Layout
 

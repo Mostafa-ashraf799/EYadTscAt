@@ -1,7 +1,7 @@
 //! EYadTscAt over EYabT: every message is end-to-end encrypted, and both sides
 //! know exactly which node they are talking to.
 use eyabt_sdk::{load_or_create, parse_node_id_hex, Event, Eyabt, NodeClient, NodeId, STATUS_DENIED, STATUS_FAILED};
-use eyadtscat::{engine::Engine, journal::Journal, ledger, limits::Limits, market, market::Offer, market::Wallet, sched::Sched, task, task::Task};
+use eyadtscat::{engine::Engine, journal::Journal, ledger, limits::Limits, market, market::Offer, market::Wallet, hub::Message, sched::Sched, task, task::Task};
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::path::PathBuf;
@@ -10,7 +10,10 @@ use std::sync::{mpsc, Arc};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
+mod hub;
+mod job;
 mod tunnel;
+use job::{Job, Peer};
 
 const SERVICE: &str = "eyad.work";
 const TICK: Duration = Duration::from_millis(5);
@@ -32,13 +35,19 @@ const USAGE: &str = "usage:
   eyad-net id     --key FILE
   eyad-net worker --key FILE --connect ADDR --bridge ID --coordinator ID [--engine 127.0.0.1:8080]
                  [--threads n] [--cpu percent] [--max-temp celsius]
-                 [--rent PRICE] [--allow primes,render,ai,image] [--for-hours n]
+                 [--rent PRICE] [--allow primes,render,ai,image] [--for-hours n] [--announce]
                  while running, type: pause | resume | quit
   eyad-net primes <limit>    NET --worker ID --worker ID [--replicas n] [--journal FILE] [--ledger FILE]
   eyad-net report <ledger.csv>
   eyad-net market     NET --worker ID [--worker ID ...]     show what devices offer
   eyad-net wallet     <wallet.csv> [--add TER]              test credit and spending
-  renting (any job): --wallet FILE [--budget TER] [--max-price TER]
+  through a hub:
+  eyad-net hub      --book FILE NET                       run the hub (operator)
+  eyad-net operator <book.csv> [--approve DEVICE_ID] [--credit ID --amount TER]
+  eyad-net worker   ... --coordinator HUB_ID --announce --rent PRICE
+  eyad-net balance  NET --hub HUB_ID
+  eyad-net primes|render|ai|image ... NET --hub HUB_ID [--budget TER] [--max-price TER]
+  renting without a hub: --wallet FILE [--budget TER] [--max-price TER]
   PRICE is TER per work unit, for example 0.002
   eyad-net tunnel-serve --key FILE --listen ADDR --peer ID --to 127.0.0.1:PORT
   eyad-net tunnel-open  --key FILE --connect ADDR --peer ID --listen 127.0.0.1:PORT
@@ -157,7 +166,20 @@ fn worker(a: &Args) -> Result<(), String> {
     // The last task and, once finished, its result, kept so it can be asked for again.
     let mut job: Option<(Vec<u8>, Option<Result<Vec<u8>, String>>)> = None;
     let mut waiting: Option<([u8; 16], Instant)> = None;
+    let announce = a.0.iter().any(|f| f == "--announce");
+    let mut announced: Option<Instant> = None;
     loop {
+        // Tell the hub we are available, unless paused or the rental is over.
+        if announce
+            && announced.is_none_or(|t| t.elapsed() >= hub::ANNOUNCE_EVERY)
+            && !limits.paused.load(Ordering::SeqCst)
+            && until.is_none_or(|t| Instant::now() < t)
+        {
+            if let Err(e) = app.request(boss, hub::HUB_SERVICE, &Message::Announce(offer).encode()) {
+                eprintln!("cannot reach the hub: {e}");
+            }
+            announced = Some(Instant::now());
+        }
         let events = match app.poll() {
             Ok(events) => events,
             Err(e) => {
@@ -172,6 +194,11 @@ fn worker(a: &Args) -> Result<(), String> {
             }
         };
         for event in events {
+            if let Event::Response { from, status: STATUS_DENIED, ref body, .. } = event {
+                if announce && from == boss {
+                    eprintln!("the hub refused our offer: {}", String::from_utf8_lossy(body));
+                }
+            }
             let Event::Request { from, id, service, body } = event else { continue };
             if from != boss || service != SERVICE {
                 let _ = app.respond(from, id, STATUS_DENIED, b"refused");
@@ -238,16 +265,6 @@ fn worker(a: &Args) -> Result<(), String> {
     }
 }
 
-struct Peer {
-    id: NodeId,
-    doing: Option<([u8; 16], usize)>,
-    wait_until: Instant,
-    gone: bool,
-    banned: bool,
-    /// When the current chunk was first handed to this worker.
-    since: Instant,
-}
-
 /// Asks every device for its offer. Silence or refusal is `None`.
 fn ask_offers(app: &mut Eyabt, ids: &[NodeId]) -> Result<Vec<Option<Offer>>, String> {
     let mut offers: Vec<Option<Offer>> = vec![None; ids.len()];
@@ -276,12 +293,22 @@ fn ask_offers(app: &mut Eyabt, ids: &[NodeId]) -> Result<Vec<Option<Offer>>, Str
 }
 
 fn run_job(a: &Args, tasks: Vec<Task>) -> Result<Vec<Vec<u8>>, String> {
+    if a.opt("--hub").is_some() {
+        if ["--worker", "--wallet", "--journal", "--ledger"].iter().any(|f| a.opt(f).is_some()) {
+            return Err("with --hub, the hub picks the devices and keeps the records".into());
+        }
+        if tasks.is_empty() || tasks.iter().any(|t| !t.valid()) {
+            return Err("invalid or empty job".into());
+        }
+        let replicas = a.opt("--replicas").unwrap_or("2").parse().map_err(|_| USAGE)?;
+        return hub::rent(a, tasks, replicas);
+    }
     let mut peers = Vec::new();
     for hex in a.all("--worker") {
         let id = parse_node_id_hex(hex)?;
         // The same device listed twice must not get two votes.
         if peers.iter().all(|p: &Peer| p.id != id) {
-            peers.push(Peer { id, doing: None, wait_until: Instant::now(), gone: false, banned: false, since: Instant::now() });
+            peers.push(Peer::new(id, 0));
         }
     }
     let replicas: usize = a.opt("--replicas").unwrap_or("2").parse().map_err(|_| USAGE)?;
@@ -296,8 +323,6 @@ fn run_job(a: &Args, tasks: Vec<Task>) -> Result<Vec<Vec<u8>>, String> {
         return Err("--budget and --max-price need --wallet".into());
     }
     let ter = |flag: &str, or: u64| a.opt(flag).map_or(Ok(or), |v| market::parse_ter(v).ok_or(format!("{flag}: an amount in TER")));
-    // What each device is paid per unit, fixed before any work starts.
-    let mut prices = vec![0; peers.len()];
     let (mut journal, saved) = match a.opt("--journal") {
         Some(path) => {
             let (j, saved) = Journal::open(path.as_ref(), &tasks, replicas).map_err(|e| format!("{path}: {e}"))?;
@@ -327,42 +352,16 @@ fn run_job(a: &Args, tasks: Vec<Task>) -> Result<Vec<Vec<u8>>, String> {
         let chosen = market::choose(&left, &offers, replicas, ter("--max-price", market::MAX_PRICE)?, budget)?;
         let dearest: Vec<u64> = chosen.iter().filter_map(|&n| offers[n].map(|o| o.price)).collect();
         eprintln!("renting {} devices; this job costs at most {} TER", chosen.len(), market::show(market::most(&left, &dearest, replicas)));
-        peers = chosen
-            .iter()
-            .map(|&n| Peer { id: peers[n].id, doing: None, wait_until: Instant::now(), gone: false, banned: false, since: Instant::now() })
-            .collect();
-        prices = dearest;
+        peers = chosen.iter().zip(&dearest).map(|(&n, &price)| Peer::new(peers[n].id, price)).collect();
     }
-    let mut progress = Instant::now();
-    while !sched.over() {
-        for (n, peer) in peers.iter_mut().enumerate() {
-            if peer.gone || peer.doing.is_some() || Instant::now() < peer.wait_until {
-                continue;
-            }
-            let Some(chunk) = sched.assign(n as u32) else { continue };
-            match app.request(peer.id, SERVICE, &sched.task(chunk).encode()) {
-                Ok(id) => {
-                    peer.doing = Some((id, chunk));
-                    peer.since = Instant::now();
-                }
-                Err(e) => {
-                    sched.release(chunk);
-                    peer.wait_until = Instant::now() + RETRY_AFTER;
-                    eprintln!("cannot ask worker {n}: {e}");
-                }
-            }
-        }
+    let mut job = Job::new(sched, peers, replicas);
+    while !job.sched.over() {
+        job.dispatch(&mut app);
         let events = match app.poll() {
             Ok(events) => events,
             Err(e) => {
                 eprintln!("\nconnection lost: {e}");
-                // Whatever was in flight goes back in the queue.
-                for peer in &mut peers {
-                    if let Some((_, chunk)) = peer.doing.take() {
-                        sched.release(chunk);
-                    }
-                    peer.wait_until = Instant::now() + RETRY_AFTER;
-                }
+                job.disconnected();
                 drop(app);
                 let lost = Instant::now();
                 app = loop {
@@ -374,94 +373,37 @@ fn run_job(a: &Args, tasks: Vec<Task>) -> Result<Vec<Vec<u8>>, String> {
                     }
                 };
                 eprintln!("connected again");
-                progress = Instant::now();
+                job.disconnected();
                 continue;
             }
         };
         for event in events {
-            let (from, request, reply) = match event {
-                Event::Response { from, id, status, body } => (from, id, Some((status, body))),
-                Event::RequestFailed { to, id } => (to, id, None),
-                _ => continue,
-            };
-            let Some(n) = peers.iter().position(|p| p.id == from && p.doing.is_some_and(|d| d.0 == request)) else {
-                continue;
-            };
-            let Some((_, chunk)) = peers[n].doing.take() else { continue };
-            match reply {
-                Some((0, data)) if sched.task(chunk).accepts(&data) => {
-                    progress = Instant::now();
-                    let was_open = sched.accepted(chunk).is_none();
-                    let verdict = sched.submit(chunk, n as u32, data);
-                    if let Some(path) = a.opt("--ledger") {
-                        for (voter, matched) in &verdict {
-                            let id = peers[*voter as usize].id.to_string();
-                            ledger::record(path.as_ref(), &id, chunk, *matched).map_err(|e| format!("{path}: {e}"))?;
-                        }
-                    }
-                    if let (true, Some(journal), Some(result)) = (was_open, journal.as_mut(), sched.accepted(chunk)) {
-                        journal.save(chunk, result).map_err(|e| format!("cannot save progress: {e}"))?;
-                    }
-                    // Only results that matched the accepted one are paid.
-                    if let Some(path) = &wallet {
-                        let units = market::units(sched.task(chunk));
-                        for &(voter, matched) in &verdict {
-                            if matched && prices[voter as usize] > 0 {
-                                let id = peers[voter as usize].id.to_string();
-                                Wallet::pay(path, &id, units, prices[voter as usize]).map_err(|e| format!("cannot record payment: {e}"))?;
-                            }
-                        }
-                    }
-                    for (voter, matched) in &verdict {
-                        if !matched && sched.banned(*voter) && !peers[*voter as usize].banned {
-                            peers[*voter as usize].banned = true;
-                            eprintln!("\nworker {voter} keeps returning wrong results and gets no more work");
-                        }
-                    }
-                    let (done, all) = sched.progress();
-                    eprint!("\r{done}/{all} chunks verified{}", if done == all { "\n" } else { "" });
-                }
-                // No answer: maybe offline for a moment. Try again later.
-                None => {
-                    sched.release(chunk);
-                    peers[n].wait_until = Instant::now() + RETRY_AFTER;
-                    eprintln!("worker {n} did not answer; its chunk goes back in the queue");
-                }
-                Some((STATUS_WORKING, _)) if peers[n].since.elapsed() < TASK_LIMIT => {
-                    // It is alive and computing: ask again for the same chunk.
-                    progress = Instant::now();
-                    match app.request(peers[n].id, SERVICE, &sched.task(chunk).encode()) {
-                        Ok(id) => peers[n].doing = Some((id, chunk)),
-                        Err(e) => {
-                            sched.release(chunk);
-                            peers[n].wait_until = Instant::now() + RETRY_AFTER;
-                            eprintln!("cannot ask worker {n}: {e}");
-                        }
-                    }
-                }
-                Some((STATUS_BUSY, _)) => {
-                    sched.release(chunk);
-                    peers[n].wait_until = Instant::now() + RETRY_AFTER;
-                }
-                Some((status, _)) => {
-                    sched.release(chunk);
-                    peers[n].gone = true;
-                    eprintln!("worker {n} failed (status {status}) and is no longer used");
+            let Some(settled) = job.handle(&mut app, event) else { continue };
+            let chunk = settled.chunk;
+            if let Some(path) = a.opt("--ledger") {
+                for (id, _, matched) in &settled.voters {
+                    ledger::record(path.as_ref(), &id.to_string(), chunk, *matched).map_err(|e| format!("{path}: {e}"))?;
                 }
             }
+            if let (true, Some(journal), Some(result)) = (settled.first, journal.as_mut(), job.sched.accepted(chunk)) {
+                journal.save(chunk, result).map_err(|e| format!("cannot save progress: {e}"))?;
+            }
+            // Only results that matched the accepted one are paid.
+            if let Some(path) = &wallet {
+                let units = market::units(job.sched.task(chunk));
+                for &(id, price, matched) in &settled.voters {
+                    if matched && price > 0 {
+                        Wallet::pay(path, &id.to_string(), units, price).map_err(|e| format!("cannot record payment: {e}"))?;
+                    }
+                }
+            }
+            let (done, all) = job.sched.progress();
+            eprint!("\r{done}/{all} chunks verified{}", if done == all { "\n" } else { "" });
         }
-        if !sched.over()
-            && peers.iter().any(|p| p.banned)
-            && peers.iter().filter(|p| !p.gone && !p.banned).count() < replicas
-        {
-            sched.fail("not enough trustworthy workers left; add another --worker".into());
-        }
-        if progress.elapsed() > STALL || peers.iter().filter(|p| !p.gone).count() == 0 {
-            sched.fail("no progress from the workers".into());
-        }
+        job.check();
         sleep(TICK);
     }
-    sched.take_results()
+    job.sched.take_results()
 }
 
 fn main_inner() -> Result<(), String> {
@@ -470,7 +412,7 @@ fn main_inner() -> Result<(), String> {
         return Err(USAGE.into());
     }
     let cmd = args.remove(0);
-    let target = if matches!(cmd.as_str(), "primes" | "render" | "ai" | "image" | "report" | "wallet") && !args.is_empty() { args.remove(0) } else { String::new() };
+    let target = if matches!(cmd.as_str(), "primes" | "render" | "ai" | "image" | "report" | "wallet" | "operator") && !args.is_empty() { args.remove(0) } else { String::new() };
     let a = Args(args);
     match cmd.as_str() {
         "id" => {
@@ -493,6 +435,9 @@ fn main_inner() -> Result<(), String> {
                 println!("{id:<64}  {:>7}  {:>10}", t.matched, t.mismatched);
             }
         }
+        "hub" => hub::serve(&a)?,
+        "operator" => hub::operator(&a, &target)?,
+        "balance" => hub::balance(&a)?,
         "market" => {
             let ids: Vec<NodeId> = a.all("--worker").iter().map(|h| parse_node_id_hex(h)).collect::<Result<_, _>>()?;
             let offers = ask_offers(&mut connect(&a)?, &ids)?;

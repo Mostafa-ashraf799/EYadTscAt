@@ -125,6 +125,11 @@ impl Sched {
         }
     }
 
+    /// Why the job was given up, if it was. Verified results are kept.
+    pub fn take_failure(&mut self) -> Result<(), String> {
+        self.failed.clone().map_or(Ok(()), Err)
+    }
+
     /// One accepted result per task, in order.
     pub fn take_results(&mut self) -> Result<Vec<Vec<u8>>, String> {
         if let Some(e) = self.failed.take() {

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# The rental hub: owners announce, a renter with credit sends jobs. All here.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+(cd ../eyabt && cargo build --release -p eyabt-cli)
+(cd net && cargo build --release)
+N="$PWD/net/target/release/eyad-net"
+C="$PWD/../eyabt/target/release/eyabt-cli"
+PORT="${PORT:-7043}"
+DIR="$(mktemp -d)"
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$DIR"' EXIT
+cd "$DIR"
+BRIDGE=$("$C" id --identity-file bridge.key 2>/dev/null | grep -oE '[0-9a-f]{64}' | head -1)
+"$C" relay --enable --identity-file bridge.key --local-listen "127.0.0.1:$PORT" >relay.log 2>&1 &
+NET=(--connect "127.0.0.1:$PORT" --bridge "$BRIDGE")
+HUB=$("$N" id --key hub.key); ME=$("$N" id --key renter.key); STRANGER=$("$N" id --key stranger.key)
+PRICE=(0.002 0.003 0.001)
+for n in 0 1 2; do
+  D[n]=$("$N" id --key w$n.key)
+done
+# The third device is never approved: it must earn nothing.
+"$N" operator book.csv --approve "${D[0]}" >/dev/null
+"$N" operator book.csv --approve "${D[1]}" >/dev/null
+"$N" operator book.csv --credit "$ME" --amount 10 >/dev/null
+"$N" hub --book book.csv --key hub.key "${NET[@]}" >hub.log 2>&1 &
+sleep 1
+for n in 0 1 2; do
+  "$N" worker --key w$n.key "${NET[@]}" --coordinator "$HUB" --announce --rent "${PRICE[$n]}" >w$n.log 2>&1 </dev/null &
+done
+sleep 2
+if "$N" primes 2000000 --key stranger.key "${NET[@]}" --hub "$HUB" 2>no.log; then echo "FAIL: ran without credit"; exit 1; fi
+cat no.log
+"$N" primes 2000000 --key renter.key "${NET[@]}" --hub "$HUB" --budget 2
+"$N" balance --key renter.key "${NET[@]}" --hub "$HUB" | tee balance.txt
+grep -q 'balance 9.000 TER' balance.txt
+# The same job again returns the stored results and costs nothing.
+"$N" primes 2000000 --key renter.key "${NET[@]}" --hub "$HUB" --budget 2
+"$N" balance --key renter.key "${NET[@]}" --hub "$HUB" | grep -q 'balance 9.000 TER'
+# A picture costs more than what is left until the operator adds credit.
+if "$N" render picture.bmp --key renter.key "${NET[@]}" --hub "$HUB" 2>no.log; then echo "FAIL: overspent"; exit 1; fi
+cat no.log
+"$N" operator book.csv --credit "$ME" --amount 5 >/dev/null
+"$N" render picture.bmp --key renter.key "${NET[@]}" --hub "$HUB"
+[ "$(head -c 2 picture.bmp)" = BM ]
+"$N" operator book.csv | tee book.txt
+grep -q "device ${D[0]}: owed" book.txt
+! grep -q "${D[2]}" book.csv
+grep -q 'not approved' w2.log
+echo PASS
