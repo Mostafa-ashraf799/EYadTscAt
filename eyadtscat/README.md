@@ -1,4 +1,4 @@
-# EYadTscAt v0.15
+# EYadTscAt v0.16
 
 A coordinator splits a job, workers compute the chunks, and a chunk is accepted
 only when `--replicas` (default 2) different workers return the same bytes.
@@ -113,6 +113,16 @@ job at a time. A job's description must fit in 32 KB. The operator
 must be trusted, and the account book is a plain file: back it up. Renters run
 only the built-in task types, never their own programs. With `--replicas 1` you
 pay for results nobody checked.
+
+## Live dashboard
+
+    ./scripts/demo.sh              # hub, five devices, jobs in a loop
+
+Open `http://127.0.0.1:8088/` (`WEB=` picks another port). To watch your own
+hub add `--dashboard 127.0.0.1:8088` to the `hub` command. The page shows the
+devices, which of them agreed on each part, what each is owed, and a render job
+filling in. It only reads, has no password, so it listens on this machine only.
+It never shows prompts or AI answers.
 
 ## Layout
 

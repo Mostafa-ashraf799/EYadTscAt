@@ -1,6 +1,7 @@
 //! EYadTscAt core: split a job, run it on several workers, verify, merge.
 //! No third-party crates. The EYabT network layer lives in `net/`.
 pub mod coordinator;
+pub mod dashboard;
 pub mod engine;
 pub mod hub;
 pub mod journal;

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # One entry point for the whole project.
+#   ./run.sh demo                 live network with a dashboard
 #   ./run.sh hub                  the rental hub with owners and a renter
 #   ./run.sh rent                 renting devices for test credit
 #   ./run.sh reconnect            check workers come back after a lost link
@@ -18,9 +19,10 @@ command -v cargo >/dev/null || { echo "install Rust first: https://rustup.rs"; e
 case "${1:-}" in
   test) exec bash scripts/local-test.sh ;;
   ai) shift; exec bash scripts/ai-test.sh "$@" ;;
+  demo) exec bash scripts/demo.sh ;;
   hub) exec bash scripts/hub-test.sh ;;
   rent) exec bash scripts/rent-test.sh ;;
   reconnect) exec bash scripts/reconnect-test.sh ;;
   host|join|run) exec bash scripts/two-devices.sh "$@" ;;
-  *) sed -n '2,10p' "../run.sh"; exit 2 ;;
+  *) sed -n '2,11p' "../run.sh"; exit 2 ;;
 esac

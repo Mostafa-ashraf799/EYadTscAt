@@ -42,7 +42,7 @@ const USAGE: &str = "usage:
   eyad-net market     NET --worker ID [--worker ID ...]     show what devices offer
   eyad-net wallet     <wallet.csv> [--add TER]              test credit and spending
   through a hub:
-  eyad-net hub      --book FILE NET                       run the hub (operator)
+  eyad-net hub      --book FILE NET                       [--dashboard 127.0.0.1:8088]  run the hub
   eyad-net operator <book.csv> [--approve DEVICE_ID] [--credit ID --amount TER]
   eyad-net worker   ... --coordinator HUB_ID --announce --rent PRICE
   eyad-net balance  NET --hub HUB_ID

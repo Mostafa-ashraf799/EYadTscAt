@@ -5,9 +5,11 @@ use crate::{connect, Args, STALL, STATUS_BUSY, TICK};
 use eyabt_sdk::{parse_node_id_hex, Event, Eyabt, NodeId, STATUS_DENIED, STATUS_FAILED};
 use eyadtscat::hub::{Accounts, Message, SavedJob, MAX_REQUEST};
 use eyadtscat::market::{self, Offer};
-use eyadtscat::{journal::Journal, sched::Sched, task::Task};
+use eyadtscat::dashboard::{self, View};
+use eyadtscat::{journal::Journal, sched::Sched, task, task::Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -23,6 +25,8 @@ struct Rented {
     journal: Journal,
     job: Job,
     failed: Option<String>,
+    /// Which devices agreed on each chunk, for the dashboard.
+    by: HashMap<usize, Vec<String>>,
 }
 
 impl Rented {
@@ -42,7 +46,7 @@ fn open(dir: &Path, renter: NodeId, saved: SavedJob) -> Result<Rented, String> {
     for (chunk, data) in done {
         sched.restore(chunk, data);
     }
-    Ok(Rented { saved, journal, job: Job::new(sched, peers, replicas), failed: None })
+    Ok(Rented { saved, journal, job: Job::new(sched, peers, replicas), failed: None, by: HashMap::new() })
 }
 
 fn load(dir: &Path) -> Result<HashMap<NodeId, Rented>, String> {
@@ -75,6 +79,8 @@ struct Hub {
     offers: HashMap<NodeId, (Offer, Instant)>,
     /// The latest job of each renter; its results stay until the next one.
     jobs: HashMap<NodeId, Rented>,
+    /// Whose job the dashboard shows.
+    latest: Option<NodeId>,
 }
 
 type Reply = (u16, Vec<u8>);
@@ -127,6 +133,7 @@ impl Hub {
         let saved = SavedJob { spent: 0, devices, request };
         saved.save(&self.dir.join(format!("{renter}.job"))).map_err(|e| format!("cannot save the job: {e}"))?;
         self.jobs.insert(from, open(&self.dir, from, saved)?);
+        self.latest = Some(from);
         Ok((0, b"accepted".to_vec()))
     }
 
@@ -169,6 +176,79 @@ impl Hub {
         })
     }
 
+    /// What the dashboard shows. IDs and numbers only, never prompts or results.
+    fn snapshot(&self, view: &Mutex<View>, drawn: &mut (Option<NodeId>, usize)) -> Result<(), String> {
+        let book = self.accounts()?;
+        let quote = |s: &str| format!("\"{s}\"");
+        let busy: Vec<&str> = self
+            .jobs
+            .values()
+            .filter(|r| r.running())
+            .flat_map(|r| r.saved.devices.iter().map(|d| d.0.as_str()))
+            .collect();
+        let devices: Vec<String> = book
+            .approved
+            .iter()
+            .map(|id| {
+                let offer = parse_node_id_hex(id).ok().and_then(|n| self.offers.get(&n)).filter(|o| o.1.elapsed() < FRESH).map(|o| o.0);
+                let (tasks, owed) = book.owed.get(id).copied().unwrap_or_default();
+                let o = offer.unwrap_or(Offer { kinds: 0, threads: 0, cpu_percent: 0, price: 0 });
+                format!(
+                    "{{\"id\":{},\"online\":{},\"busy\":{},\"price\":{},\"threads\":{},\"cpu\":{},\"tasks\":{tasks},\"owed\":{owed}}}",
+                    quote(id),
+                    offer.is_some(),
+                    busy.contains(&id.as_str()),
+                    o.price,
+                    o.threads,
+                    o.cpu_percent
+                )
+            })
+            .collect();
+        let renters: Vec<String> =
+            book.renters().map(|id| format!("{{\"id\":{},\"balance\":{}}}", quote(id), book.balance(id))).collect();
+        let latest = self.latest.or_else(|| self.jobs.keys().next().copied());
+        let mut job = "null".to_string();
+        if let Some((renter, r)) = latest.and_then(|id| Some((id, self.jobs.get(&id)?))) {
+            let (done, total) = r.job.sched.progress();
+            let chunks: Vec<String> = (0..total)
+                .map(|i| match r.job.sched.accepted(i) {
+                    None => "null".into(),
+                    Some(_) => format!("[{}]", r.by.get(&i).map_or(String::new(), |v| v.iter().map(|d| quote(d)).collect::<Vec<_>>().join(","))),
+                })
+                .collect();
+            let state = if r.failed.is_some() { "failed" } else if done == total { "done" } else { "running" };
+            let size = match *r.job.sched.task(0) {
+                Task::Render { width, height, .. } => Some((width, height)),
+                _ => None,
+            };
+            job = format!(
+                "{{\"id\":{},\"kind\":{},\"state\":{},\"done\":{done},\"total\":{total},\"picture\":{},\"chunks\":[{}]}}",
+                quote(&renter.to_string()[..8]),
+                quote(&market::kind_names(market::kind(r.job.sched.task(0)))),
+                quote(state),
+                size.is_some(),
+                chunks.join(",")
+            );
+            // The picture is large, so it is rebuilt only when it grew.
+            if let Some((width, height)) = size.filter(|_| *drawn != (Some(renter), done)) {
+                let mut pixels = vec![0u8; width as usize * height as usize];
+                for i in 0..total {
+                    if let (Task::Render { y0, .. }, Some(data)) = (r.job.sched.task(i), r.job.sched.accepted(i)) {
+                        let at = *y0 as usize * width as usize;
+                        if let Some(part) = pixels.get_mut(at..at + data.len()) {
+                            part.copy_from_slice(data);
+                        }
+                    }
+                }
+                view.lock().unwrap_or_else(|e| e.into_inner()).picture = Arc::new(task::bmp(width, height, &pixels));
+                *drawn = (Some(renter), done);
+            }
+        }
+        view.lock().unwrap_or_else(|e| e.into_inner()).json =
+            format!("{{\"devices\":[{}],\"renters\":[{}],\"job\":{job}}}", devices.join(","), renters.join(","));
+        Ok(())
+    }
+
     /// Devices and renters may still hold keys from before a restart, and
     /// their messages would be unreadable. Writing to them first replaces those.
     fn greet(&self, app: &mut Eyabt) -> Result<(), String> {
@@ -189,6 +269,10 @@ impl Hub {
         // Saved before paying: a crash here favors the renter, never charges twice.
         if let (true, Some(result)) = (settled.first, rented.job.sched.accepted(settled.chunk)) {
             rented.journal.save(settled.chunk, result).map_err(|e| format!("cannot save progress: {e}"))?;
+        }
+        if settled.first {
+            let agreed = settled.voters.iter().filter(|v| v.2).map(|v| v.0.to_string()).collect();
+            rented.by.insert(settled.chunk, agreed);
         }
         let units = market::units(rented.job.sched.task(settled.chunk));
         for (device, price, matched) in settled.voters {
@@ -214,7 +298,7 @@ pub fn serve(a: &Args) -> Result<(), String> {
     if running > 0 {
         eprintln!("continuing {running} unfinished job");
     }
-    let mut hub = Hub { book, dir, offers: HashMap::new(), jobs };
+    let mut hub = Hub { book, dir, offers: HashMap::new(), jobs, latest: None };
     hub.accounts()?;
     let online = |hub: &Hub| -> Result<Eyabt, String> {
         let mut app = connect(a)?;
@@ -224,7 +308,21 @@ pub fn serve(a: &Args) -> Result<(), String> {
     };
     let mut app = online(&hub)?;
     println!("hub ready: {}", app.id());
+    let view = Arc::new(Mutex::new(View::default()));
+    let watched = match a.opt("--dashboard") {
+        Some(addr) => {
+            let at = dashboard::serve(addr, view.clone()).map_err(|e| format!("--dashboard: {e}"))?;
+            println!("dashboard: http://{at}/");
+            true
+        }
+        None => false,
+    };
+    let (mut drawn, mut shown) = ((None, 0), None::<Instant>);
     loop {
+        if watched && shown.is_none_or(|t| t.elapsed() >= Duration::from_millis(400)) {
+            hub.snapshot(&view, &mut drawn)?;
+            shown = Some(Instant::now());
+        }
         if let Some(r) = hub.jobs.values_mut().find(|r| r.running()) {
             r.job.dispatch(&mut app);
         }
