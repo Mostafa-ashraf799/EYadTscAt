@@ -3,11 +3,43 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  test:
+  network:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --release
         working-directory: eyadtscat
+      - run: cargo test --release
+        working-directory: eyadtscat/net
       - run: ./run.sh test
       - run: ./run.sh reconnect
+      - run: ./run.sh rent
+      - run: ./run.sh hub
+      - name: image jobs (network path only, stand-in engine)
+        run: ./eyadtscat/scripts/image-test.sh
+
+  engines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/sakmt build --engine all
+        working-directory: sakmt
+
+  real-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: download Qwen2.5 0.5B Instruct (official GGUF)
+        run: >
+          curl -fL --retry 3 -o "$RUNNER_TEMP/model.gguf"
+          https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf
+      - name: AI job on two workers with the real model
+        run: |
+          set -o pipefail
+          printf 'What is the capital of France? Answer in one sentence.\nما هي عاصمة مصر؟\n' > "$RUNNER_TEMP/prompts.txt"
+          PROMPTS="$RUNNER_TEMP/prompts.txt" MAXTOKENS=48 ./run.sh ai "$RUNNER_TEMP/model.gguf" --ram-mb 1024 | tee "$RUNNER_TEMP/answers.txt"
+          { echo '### Answers from the network'; echo '```'; sed -n '/^--- 1/,$p' "$RUNNER_TEMP/answers.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q 'Paris' "$RUNNER_TEMP/answers.txt"

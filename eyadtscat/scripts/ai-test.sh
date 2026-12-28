@@ -2,9 +2,11 @@
 # A real AI job: two Sakmt engines, two workers, one coordinator, all here.
 #   ./scripts/ai-test.sh /path/to/model.gguf
 # The model must be one that Sakmt core can load. SAKMT_DIR overrides ../sakmt.
+# PROMPTS=file (one prompt per line) and MAXTOKENS=n override the defaults.
 set -euo pipefail
 [ $# -ge 1 ] && [ -f "$1" ] || { echo "usage: $0 model.gguf [extra sk_serve options]"; exit 2; }
 MODEL="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; shift
+[ -z "${PROMPTS:-}" ] || PROMPTS="$(cd "$(dirname "$PROMPTS")" && pwd)/$(basename "$PROMPTS")"
 cd "$(dirname "$0")/.."
 SAKMT="${SAKMT_DIR:-$PWD/../sakmt}"
 [ -f "$SAKMT/sakmt.mk" ] || { echo "Sakmt core not found at $SAKMT"; exit 1; }
@@ -34,8 +36,8 @@ for n in 1 2; do
   "$N" worker --key w$n.key --connect "127.0.0.1:$PORT" --bridge "$BRIDGE" --coordinator "$CO" \
     --engine 127.0.0.1:$((PORT + n)) >w$n.log 2>&1 </dev/null &
 done
-printf 'hello\nمرحبا، عرف نفسك\n' >prompts.txt
+if [ -n "${PROMPTS:-}" ]; then cp "$PROMPTS" prompts.txt; else printf 'hello\nمرحبا، عرف نفسك\n' >prompts.txt; fi
 "$N" ai prompts.txt --key co.key --connect "127.0.0.1:$PORT" --bridge "$BRIDGE" \
-  --worker "${IDS[0]}" --worker "${IDS[1]}" --max-tokens 32 --ledger ledger.csv
+  --worker "${IDS[0]}" --worker "${IDS[1]}" --max-tokens "${MAXTOKENS:-32}" --ledger ledger.csv
 "$N" report ledger.csv
 echo PASS

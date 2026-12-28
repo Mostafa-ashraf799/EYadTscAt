@@ -4,7 +4,7 @@
 |---|---|
 | `eyadtscat/` | كود الشبكة (v0.16)، وتفاصيله في `README.md` جواه |
 | `eyabt/` | النسخة من EYabT اللي الشبكة اتبنت واتجربت عليها |
-| `sakmt/` | نواة Sakmt (GPL-3.0) من غير مجلد `engines` |
+| `sakmt/` | نواة Sakmt (GPL-3.0) ومعاها المحركين `colibri` و`kimi-k3-in-c` |
 | `docs/` | حالة المشروع |
 
 ## التشغيل (Linux أو macOS، ومعاك Rust)
@@ -28,9 +28,7 @@
 
 ## محرك colibri وتقسيم موديل كبير
 
-    ./get-engines.sh              # بينزل sakmt/engines
-
-بعدها `coli serve` ينفع يبقى محرك لجهاز الشغل، و`eyadtscat/scripts/split-model.sh`
+المحركين موجودين في `sakmt/engines`. `coli serve` ينفع يبقى محرك لجهاز الشغل، و`eyadtscat/scripts/split-model.sh`
 بيقسم موديل واحد على أجهزتك.
 
 الاتصال بين أجهزة التقسيم مشفر بـ EYabT. استخدم أجهزة بتثق فيها بس.
@@ -57,4 +55,11 @@
 
 ## توليد الصور
 
-    ./get-engines.sh && cd eyadtscat && ./scripts/image-test.sh   # بمحرك وهمي من غير موديل
+    cd eyadtscat && ./scripts/image-test.sh   # اختبار للشبكة بس: المحرك هنا وهمي
+
+الصور الحقيقية محتاجة موديل صور كبير ومحرك `qwenimage`، ولسه متجربتش.
+
+## اللي بيتجرب تلقائي على GitHub
+
+مع كل رفع، تبويب **Actions** بيشغّل: اختبارات الكود، وتجارب الشبكة، وبناء المحركين،
+ومهمة ذكاء اصطناعي بموديل حقيقي (Qwen2.5 0.5B) على جهازين عمال.

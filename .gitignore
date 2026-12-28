@@ -3,6 +3,5 @@ target/
 *.mail
 *.gguf
 *.safetensors
-sakmt/engines/
 sakmt/tools/sk_serve
 sakmt/tools/sk_gen

@@ -23,7 +23,7 @@ if [ "${1:-}" = id ]; then exec "$N" id --key "$DIR/tunnel.key"; fi
 [ $# -ge 3 ] || usage
 MODE="$1"; MODEL="$(cd "$2" && pwd)"; shift 2
 ENGINES="${SAKMT_DIR:-$ROOT/../sakmt}/engines/colibri"
-[ -f "$ENGINES/c/coli" ] || { echo "colibri not found at $ENGINES (run ./get-engines.sh)"; exit 1; }
+[ -f "$ENGINES/c/coli" ] || { echo "colibri not found at $ENGINES"; exit 1; }
 TARGET=colibri
 grep -q 'glm5_3\|glm53' "$MODEL/config.json" && TARGET=glm53
 grep -q 'deepseek_v4' "$MODEL/config.json" && TARGET=deepseek_v41
