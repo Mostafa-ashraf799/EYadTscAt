@@ -1,4 +1,4 @@
-# EYadTscAt v0.16
+# EYadTscAt v0.17
 
 A coordinator splits a job, workers compute the chunks, and a chunk is accepted
 only when `--replicas` (default 2) different workers return the same bytes.
@@ -123,6 +123,17 @@ hub add `--dashboard 127.0.0.1:8088` to the `hub` command. The page shows the
 devices, which of them agreed on each part, what each is owed, and a render job
 filling in. It only reads, has no password, so it listens on this machine only.
 It never shows prompts or AI answers.
+
+## The short way
+
+    eyad-net server --address THIS_IP:7000       # operator; prints an invite code
+    eyad-net join CODE --rent 0.002              # device owner
+    eyad-net primes 5000000 --code CODE          # renter
+
+Put `eyabt-cli` beside `eyad-net`. Keys go in `~/.eyadtscat` (or `EYAD_HOME`).
+The code holds no secret: a device earns only after `operator --approve`, and a
+renter needs credit. `./scripts/invite-test.sh` runs all of it. See
+`../docs/PROGRAMS_AR.md`.
 
 ## Layout
 

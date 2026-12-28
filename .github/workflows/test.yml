@@ -43,3 +43,39 @@ jobs:
           PROMPTS="$RUNNER_TEMP/prompts.txt" MAXTOKENS=48 ./run.sh ai "$RUNNER_TEMP/model.gguf" --ram-mb 1024 | tee "$RUNNER_TEMP/answers.txt"
           { echo '### Answers from the network'; echo '```'; sed -n '/^--- 1/,$p' "$RUNNER_TEMP/answers.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           grep -q 'Paris' "$RUNNER_TEMP/answers.txt"
+
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux-x86_64, extra: "" }
+          - { os: windows-latest, name: windows-x86_64, extra: "-C target-feature=+crt-static" }
+          - { os: macos-latest, name: macos-arm64, extra: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Setting RUSTFLAGS replaces .cargo/config.toml, so the cfg is repeated.
+      RUSTFLAGS: --cfg curve25519_dalek_backend="serial" ${{ matrix.extra }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release -p eyabt-cli
+        working-directory: eyabt
+      - run: cargo build --release
+        working-directory: eyadtscat/net
+      - name: collect
+        run: |
+          mkdir dist
+          for f in eyadtscat/net/target/release/eyad-net eyabt/target/release/eyabt-cli; do
+            if [ -f "$f.exe" ]; then cp "$f.exe" dist/; else cp "$f" dist/; fi
+          done
+          cp docs/PROGRAMS_AR.md dist/
+      - name: operator, two devices and a renter with these exact programs
+        run: BIN="$PWD/dist" ./eyadtscat/scripts/invite-test.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eyadtscat-${{ matrix.name }}
+          path: dist/

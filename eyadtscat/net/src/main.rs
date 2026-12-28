@@ -10,6 +10,7 @@ use std::sync::{mpsc, Arc};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
+mod easy;
 mod hub;
 mod job;
 mod tunnel;
@@ -32,6 +33,11 @@ const HOLD: Duration = Duration::from_secs(30);
 const TASK_LIMIT: Duration = Duration::from_secs(25 * 60);
 
 const USAGE: &str = "usage:
+  the short way:
+  eyad-net server --address THIS_IP:7000                operator: bridge + hub + dashboard
+  eyad-net join CODE --rent 0.002 [--cpu 50] [--threads 2]   device owner
+  eyad-net balance|primes|render|ai|image ... --code CODE    renter
+  the long way:
   eyad-net id     --key FILE
   eyad-net worker --key FILE --connect ADDR --bridge ID --coordinator ID [--engine 127.0.0.1:8080]
                  [--threads n] [--cpu percent] [--max-temp celsius]
@@ -60,6 +66,9 @@ const USAGE: &str = "usage:
 struct Args(Vec<String>);
 
 impl Args {
+    fn push(&mut self, flag: &str, value: &str) {
+        self.0.extend([flag.to_string(), value.to_string()]);
+    }
     fn all(&self, flag: &str) -> Vec<&str> {
         self.0.windows(2).filter(|w| w[0] == flag).map(|w| w[1].as_str()).collect()
     }
@@ -413,8 +422,15 @@ fn main_inner() -> Result<(), String> {
     }
     let cmd = args.remove(0);
     let target = if matches!(cmd.as_str(), "primes" | "render" | "ai" | "image" | "report" | "wallet" | "operator") && !args.is_empty() { args.remove(0) } else { String::new() };
-    let a = Args(args);
+    let mut a = Args(args);
+    // A renter's `--code` stands for the key, address, bridge and hub.
+    if !matches!(cmd.as_str(), "join" | "server") && a.opt("--code").is_some() {
+        let id = easy::expand(&mut a, "renter.key")?;
+        eprintln!("your account: {id}");
+    }
     match cmd.as_str() {
+        "join" => worker(&easy::join(a)?)?,
+        "server" => easy::server(a)?,
         "id" => {
             let (identity, _) = load_or_create(&PathBuf::from(a.need("--key")?))?;
             println!("{}", identity.node_id());

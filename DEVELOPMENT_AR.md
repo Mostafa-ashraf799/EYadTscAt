@@ -2,7 +2,7 @@
 
 | المجلد | اللي فيه |
 |---|---|
-| `eyadtscat/` | كود الشبكة (v0.16)، وتفاصيله في `README.md` جواه |
+| `eyadtscat/` | كود الشبكة (v0.17)، وتفاصيله في `README.md` جواه |
 | `eyabt/` | النسخة من EYabT اللي الشبكة اتبنت واتجربت عليها |
 | `sakmt/` | نواة Sakmt (GPL-3.0) ومعاها المحركين `colibri` و`kimi-k3-in-c` |
 | `docs/` | حالة المشروع |
@@ -15,6 +15,12 @@
     ./run.sh host                 # جهازين: على الأول
     ./run.sh join IP BRIDGE CO    # على التاني
     ./run.sh run WORKER_ID        # على الأول في نافذة تانية
+
+## أسهل طريقة: برامج جاهزة وكود دعوة
+
+المشغّل `eyad-net server`، وصاحب الجهاز `eyad-net join CODE`، والمستأجر `--code CODE`.
+البرامج لويندوز وماك ولينكس بتتنزل من تبويب **Actions** (آخر تشغيل، قسم Artifacts).
+الخطوات في [`docs/PROGRAMS_AR.md`](docs/PROGRAMS_AR.md).
 
 ## لوحة التحكم الحية
 

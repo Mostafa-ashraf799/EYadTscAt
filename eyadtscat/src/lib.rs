@@ -4,6 +4,7 @@ pub mod coordinator;
 pub mod dashboard;
 pub mod engine;
 pub mod hub;
+pub mod invite;
 pub mod journal;
 pub mod ledger;
 pub mod limits;

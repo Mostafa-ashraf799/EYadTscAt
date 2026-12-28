@@ -1,6 +1,6 @@
 [package]
 name = "eyad-net"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2021"
 
 # Expects the EYabT source next to this project: ../../eyabt
