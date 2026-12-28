@@ -82,6 +82,59 @@ impl Message {
     }
 }
 
+/// A rented job as saved on the hub's disk, so a restart does not lose it or
+/// charge the renter twice. Verified results go in a `Journal` beside it.
+#[derive(Debug, PartialEq)]
+pub struct SavedJob {
+    pub spent: Milli,
+    /// Chosen devices and the price each was quoted.
+    pub devices: Vec<(String, Milli)>,
+    /// The renter's submit message, as received.
+    pub request: Vec<u8>,
+}
+
+impl SavedJob {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = self.spent.to_le_bytes().to_vec();
+        b.push(self.devices.len() as u8);
+        for (id, price) in &self.devices {
+            b.extend_from_slice(id.as_bytes());
+            b.extend_from_slice(&price.to_le_bytes());
+        }
+        b.extend_from_slice(&self.request);
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Option<SavedJob> {
+        let (spent, b) = b.split_first_chunk::<8>()?;
+        let (&count, mut b) = b.split_first()?;
+        let mut devices = Vec::new();
+        for _ in 0..count {
+            let (id, rest) = b.split_first_chunk::<64>()?;
+            let (price, rest) = rest.split_first_chunk::<8>()?;
+            devices.push((String::from_utf8(id.to_vec()).ok()?, u64::from_le_bytes(*price)));
+            b = rest;
+        }
+        Some(SavedJob { spent: u64::from_le_bytes(*spent), devices, request: b.to_vec() })
+    }
+
+    /// Replaces the file in one step: a crash leaves the old one or the new one.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let tmp = path.with_extension("tmp");
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&tmp)?;
+        f.write_all(&self.encode())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    }
+}
+
 /// The account book: one append-only text file kept by the operator.
 /// Accounts are node IDs. There is no line that moves credit between renters.
 #[derive(Debug, Default)]

@@ -1,4 +1,4 @@
-use eyadtscat::hub::{Accounts, Message, MAX_REQUEST};
+use eyadtscat::hub::{Accounts, Message, SavedJob, MAX_REQUEST};
 use eyadtscat::market::{Offer, PRIMES};
 use eyadtscat::task::Task;
 
@@ -41,4 +41,12 @@ fn accounts_add_up_and_refuse_damage() {
     std::fs::write(&path, format!("credit,{renter},10")).unwrap();
     assert!(Accounts::read(&path).is_err());
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_saved_job_reads_back_and_a_cut_one_is_refused() {
+    let job = SavedJob { spent: 9, devices: vec![("c".repeat(64), 3)], request: vec![] };
+    let bytes = job.encode();
+    assert_eq!(SavedJob::decode(&bytes), Some(job));
+    assert_eq!(SavedJob::decode(&bytes[..bytes.len() - 1]), None);
 }

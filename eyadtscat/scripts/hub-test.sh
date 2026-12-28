@@ -23,6 +23,7 @@ done
 "$N" operator book.csv --approve "${D[1]}" >/dev/null
 "$N" operator book.csv --credit "$ME" --amount 10 >/dev/null
 "$N" hub --book book.csv --key hub.key "${NET[@]}" >hub.log 2>&1 &
+HUB_PID=$!
 sleep 1
 for n in 0 1 2; do
   "$N" worker --key w$n.key "${NET[@]}" --coordinator "$HUB" --announce --rent "${PRICE[$n]}" >w$n.log 2>&1 </dev/null &
@@ -46,4 +47,18 @@ cat no.log
 grep -q "device ${D[0]}: owed" book.txt
 ! grep -q "${D[2]}" book.csv
 grep -q 'not approved' w2.log
+# Kill the hub in the middle of a job: it must finish it after restarting,
+# and the renter must pay exactly once for each task.
+"$N" operator book.csv --credit "$ME" --amount 100 >/dev/null
+"$N" primes 40000000 --key renter.key "${NET[@]}" --hub "$HUB" >long.txt 2>long.log &
+JOB=$!
+for _ in $(seq 600); do grep -qE '^[1-9][0-9]*/40' long.log 2>/dev/null && break; sleep 0.05; done
+kill -9 $HUB_PID
+grep -q '40/40' long.log && { echo "FAIL: the job ended before the hub was killed"; exit 1; }
+"$N" hub --book book.csv --key hub.key "${NET[@]}" >hub2.log 2>&1 &
+wait $JOB
+grep -q 'continuing 1 unfinished job' hub2.log
+grep -q 'primes below 40000000: 2433654' long.txt
+# 4000 units at 0.005 = 20 TER at most; a crash may only make it cheaper.
+grep -E 'this job cost (19\.[0-9]+|20\.000) TER' long.log
 echo PASS

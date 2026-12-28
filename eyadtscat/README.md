@@ -1,4 +1,4 @@
-# EYadTscAt v0.14
+# EYadTscAt v0.15
 
 A coordinator splits a job, workers compute the chunks, and a chunk is accepted
 only when `--replicas` (default 2) different workers return the same bytes.
@@ -103,12 +103,13 @@ it, so owners trust the hub and renters need no device IDs.
 
 `render`, `ai` and `image` take `--hub` the same way. Accounts are EYabT node
 IDs, so there are no passwords; keep each key file safe. Sending the same job
-again returns the stored results at no charge, until your next job or a hub
-restart.
+again returns the stored results at no charge, until your next job.
+
+Jobs are saved in `book.csv.jobs/`: a restarted hub finishes the running job
+and does not charge twice. Those files hold prompts and results in plain form.
 
 Limits: TER is test credit with no cash-out and no transfer. The hub runs one
-job at a time. If it restarts, the running job is lost and what was already
-paid for it stays paid. A job's description must fit in 32 KB. The operator
+job at a time. A job's description must fit in 32 KB. The operator
 must be trusted, and the account book is a plain file: back it up. Renters run
 only the built-in task types, never their own programs. With `--replicas 1` you
 pay for results nobody checked.
