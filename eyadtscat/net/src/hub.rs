@@ -146,6 +146,7 @@ impl Hub {
                     return Ok(refuse("this device is not approved"));
                 }
                 self.offers.insert(from, (offer, Instant::now()));
+                self.enlist(from, offer)?;
                 (0, Vec::new())
             }
             Message::Submit { .. } => self.submit(from, body, message)?,
@@ -246,6 +247,37 @@ impl Hub {
         }
         view.lock().unwrap_or_else(|e| e.into_inner()).json =
             format!("{{\"devices\":[{}],\"renters\":[{}],\"job\":{job}}}", devices.join(","), renters.join(","));
+        Ok(())
+    }
+
+    /// Lets a device that appeared mid-job help, so one that left can be
+    /// replaced. The renter's price limit and budget still hold.
+    fn enlist(&mut self, device: NodeId, offer: Offer) -> Result<(), String> {
+        let book = self.accounts()?;
+        let Some((renter, rented)) = self.jobs.iter_mut().find(|(_, r)| r.running()) else { return Ok(()) };
+        if *renter == device || rented.job.has(device) || rented.saved.devices.len() >= u8::MAX as usize {
+            return Ok(());
+        }
+        let Some(Message::Submit { replicas, max_price, budget, .. }) = Message::decode(&rented.saved.request) else { return Ok(()) };
+        let (_, total) = rented.job.sched.progress();
+        let sched = &rented.job.sched;
+        let needed = (0..total).fold(0, |k, i| k | market::kind(sched.task(i)));
+        let left: Vec<Task> = (0..total).filter(|&i| sched.accepted(i).is_none()).map(|i| sched.task(i).clone()).collect();
+        let mut prices = rented.job.prices();
+        prices.push(offer.price);
+        let worst = market::most(&left, &prices, replicas as usize);
+        let renter = renter.to_string();
+        if offer.kinds & needed != needed
+            || offer.price > max_price
+            || worst > book.balance(&renter)
+            || worst.saturating_add(rented.saved.spent) > budget
+        {
+            return Ok(());
+        }
+        rented.saved.devices.push((device.to_string(), offer.price));
+        rented.saved.save(&self.dir.join(format!("{renter}.job"))).map_err(|e| format!("cannot save the job: {e}"))?;
+        rented.job.add(Peer::new(device, offer.price));
+        eprintln!("\n{device} joined the running job");
         Ok(())
     }
 

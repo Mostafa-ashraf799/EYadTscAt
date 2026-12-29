@@ -15,18 +15,20 @@ BRIDGE=$("$C" id --identity-file bridge.key 2>/dev/null | grep -oE '[0-9a-f]{64}
 NET=(--connect "127.0.0.1:$PORT" --bridge "$BRIDGE")
 HUB=$("$N" id --key hub.key); ME=$("$N" id --key renter.key); STRANGER=$("$N" id --key stranger.key)
 PRICE=(0.002 0.003 0.001)
-for n in 0 1 2; do
+for n in 0 1 2 3; do
   D[n]=$("$N" id --key w$n.key)
 done
 # The third device is never approved: it must earn nothing.
 "$N" operator book.csv --approve "${D[0]}" >/dev/null
 "$N" operator book.csv --approve "${D[1]}" >/dev/null
+"$N" operator book.csv --approve "${D[3]}" >/dev/null
 "$N" operator book.csv --credit "$ME" --amount 10 >/dev/null
 "$N" hub --book book.csv --key hub.key "${NET[@]}" >hub.log 2>&1 &
 HUB_PID=$!
 sleep 1
 for n in 0 1 2; do
   "$N" worker --key w$n.key "${NET[@]}" --coordinator "$HUB" --announce --rent "${PRICE[$n]}" >w$n.log 2>&1 </dev/null &
+  W[n]=$!
 done
 sleep 2
 if "$N" primes 2000000 --key stranger.key "${NET[@]}" --hub "$HUB" 2>no.log; then echo "FAIL: ran without credit"; exit 1; fi
@@ -61,4 +63,15 @@ grep -q 'continuing 1 unfinished job' hub2.log
 grep -q 'primes below 40000000: 2433654' long.txt
 # 4000 units at 0.005 = 20 TER at most; a crash may only make it cheaper.
 grep -E 'this job cost (19\.[0-9]+|20\.000) TER' long.log
+# A device switches off mid-job and another one, started late, takes its place.
+"$N" primes 30000000 --key renter.key "${NET[@]}" --hub "$HUB" >swap.txt 2>swap.log &
+JOB=$!
+for _ in $(seq 600); do grep -qE '^[1-9][0-9]*/40' swap.log 2>/dev/null && break; sleep 0.05; done
+kill -9 ${W[0]}
+grep -q '40/40' swap.log && { echo "FAIL: the job ended before the device was stopped"; exit 1; }
+"$N" worker --key w3.key "${NET[@]}" --coordinator "$HUB" --announce --rent 0.002 >w3.log 2>&1 </dev/null &
+wait $JOB
+grep -q 'primes below 30000000: 1857859' swap.txt
+grep -q "${D[3]} joined the running job" hub2.log
+grep -q ",${D[3]}," book.csv
 echo PASS

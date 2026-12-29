@@ -1,4 +1,4 @@
-# EYadTscAt v0.17
+# EYadTscAt v0.18
 
 A coordinator splits a job, workers compute the chunks, and a chunk is accepted
 only when `--replicas` (default 2) different workers return the same bytes.
@@ -104,6 +104,10 @@ it, so owners trust the hub and renters need no device IDs.
 `render`, `ai` and `image` take `--hub` the same way. Accounts are EYabT node
 IDs, so there are no passwords; keep each key file safe. Sending the same job
 again returns the stored results at no charge, until your next job.
+
+An approved device that announces while a job is running joins it, if its price
+is within the renter's limit and the worst-case cost still fits the balance and
+budget. This also replaces a device that dropped out.
 
 Jobs are saved in `book.csv.jobs/`: a restarted hub finishes the running job
 and does not charge twice. Those files hold prompts and results in plain form.

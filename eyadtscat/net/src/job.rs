@@ -44,6 +44,20 @@ impl Job {
         Job { sched, peers, replicas, progress: Instant::now() }
     }
 
+    pub fn has(&self, id: NodeId) -> bool {
+        self.peers.iter().any(|p| p.id == id)
+    }
+
+    /// Prices of the devices on this job.
+    pub fn prices(&self) -> Vec<Milli> {
+        self.peers.iter().map(|p| p.price).collect()
+    }
+
+    /// A device that became available after the job started.
+    pub fn add(&mut self, peer: Peer) {
+        self.peers.push(peer);
+    }
+
     /// Hands work to every idle device.
     pub fn dispatch(&mut self, app: &mut Eyabt) {
         for (n, peer) in self.peers.iter_mut().enumerate() {
